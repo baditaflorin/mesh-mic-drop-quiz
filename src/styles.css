@@ -21,6 +21,13 @@ body,
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   -webkit-tap-highlight-color: transparent;
 }
+/* The small line with the version stays at the end of the page, not in the middle of a long one. */
+#root,
+.mesh-shell-theme,
+.mesh-app-root {
+  height: auto;
+  min-height: 100dvh;
+}
 
 .feature-placeholder {
   padding: 6rem 1.5rem 2rem;
@@ -171,7 +178,7 @@ body,
   opacity: 0.9;
 }
 .quiz-bar {
-  height: 0.4rem;
+  height: 1.6rem;
   background: rgba(255, 255, 255, 0.08);
   border-radius: 0.2rem;
   overflow: hidden;
@@ -179,12 +186,32 @@ body,
 }
 .quiz-bar-fill {
   height: 100%;
-  background: var(--mesh-accent);
-  font-size: 0.7rem;
-  color: #111;
-  padding-left: 0.5rem;
-  line-height: 0.4rem;
-  transition: opacity 0.25s linear;
+  --fill: color-mix(in srgb, var(--mesh-accent) 45%, transparent);
+  background: linear-gradient(var(--fill), var(--fill)) no-repeat;
+  font-size: 0.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--mesh-fg);
+  padding-left: 0.6rem;
+  line-height: 1.6rem;
+  transition: background-size 0.25s linear;
+}
+.quiz-over {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.quiz-recap {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.45;
+}
+.quiz-recap li + li {
+  margin-top: 0.5rem;
+}
+.quiz-recap strong {
+  color: var(--mesh-accent);
 }
 .quiz-answer-count {
   margin: 0.25rem 0;

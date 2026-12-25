@@ -6,7 +6,6 @@ import {
   useDraft,
   useEventLog,
   useFairRng,
-  useMeshSlot,
   useNamedPeer,
   usePhase,
   useRoster,
@@ -38,7 +37,6 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
   const { name, setName, nameOf, myName } = useNamedPeer(config, room);
   const clock = useMemo(() => createClockSync(room.provider), [room]);
   useEffect(() => () => clock.destroy(), [clock]);
-  const slot = useMeshSlot(clock, SLOT_MS);
   const phase = usePhase<"writing" | "hosting" | "done">(room, "phase", "writing");
   const roster = useRoster(room);
   const rng = useFairRng(room, "quiz-salts", {
@@ -58,7 +56,8 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
 
   const quizzes = room.doc.getMap<Quiz>("quizzes");
   const scores = room.doc.getMap<number>("scores");
-  const state = room.doc.getMap<number>("state");
+  // Written once by the phone that starts: when, and in which order the questions come.
+  const state = room.doc.getMap<number | string[]>("state");
   const submitted = !!quizzes.get(room.peerId);
 
   const submitQuiz = () => {
@@ -75,30 +74,37 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
   const startHosting = () => {
     if (quizzes.size < 1) return;
     room.doc.transact(() => {
-      state.set("baselineSlot", slot.slotId);
+      state.set("startedAt", clock.meshNow());
+      state.set("order", rng.shuffle(Array.from(quizzes.keys()).sort()));
       phase.transition("hosting", { from: "writing" });
     });
   };
+  const playAgain = () =>
+    room.doc.transact(() => {
+      [quizzes, scores, state].forEach((m) => m.clear());
+      answers.clear();
+      phase.transition("writing", { from: "hosting" });
+    });
 
-  const order = useMemo(
-    () => rng.shuffle(Array.from(quizzes.keys()).sort()),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rng.seed, quizzes.size, phase.phase],
-  );
-  const baseline = (state.get("baselineSlot") as number | undefined) ?? slot.slotId;
-  const hIdx = order.length
-    ? (((slot.slotId - baseline) % order.length) + order.length) % order.length
-    : 0;
+  // Every question gets its 30 seconds once, then the game is over.
+  const order = (state.get("order") as string[] | undefined) ?? [];
+  const startedAt = state.get("startedAt") as number | undefined;
+  const allMs = order.length * SLOT_MS;
+  const end = useDeadline(startedAt === undefined ? null : startedAt + allMs, {
+    clock,
+    tickMs: 250,
+  });
+  const over = phase.phase === "hosting" && end.isPast;
+  const elapsed = Math.max(0, allMs - end.remainingMs);
+  const hIdx = Math.min(order.length - 1, Math.floor(elapsed / SLOT_MS));
+  const roundLeft = Math.min(1, 1 - (elapsed - hIdx * SLOT_MS) / SLOT_MS);
   const hostId = order[hIdx] ?? "";
   const currentQuiz = hostId ? quizzes.get(hostId) : undefined;
   const hostName = hostId ? (nameOf(hostId) ?? `peer-${hostId.slice(0, 6)}`) : "";
-  const roundAnswers = answers.events.filter(
-    (a) => a.hostId === hostId && Math.floor(a.ts / SLOT_MS) === slot.slotId,
-  );
+  const roundAnswers = answers.events.filter((a) => a.hostId === hostId);
   const myAns = roundAnswers.find((a) => a.peerId === room.peerId);
   const guessers = Math.max(0, room.peerCount);
-  const deadline = useDeadline(slot.slotStart + SLOT_MS, { clock });
-  const revealed = (guessers > 0 && roundAnswers.length >= guessers) || deadline.isPast;
+  const revealed = guessers > 0 && roundAnswers.length >= guessers;
   const isHost = hostId === room.peerId;
 
   const choose = (idx: number) => {
@@ -120,8 +126,8 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
       <header className="quiz-header">
         <h1>mic drop quiz</h1>
         <p className="quiz-sub">
-          {room.peerCount + 1} peer{room.peerCount === 0 ? "" : "s"} · {quizzes.size} quizzes ·{" "}
-          {phase.phase}
+          {room.peerCount + 1} peer{room.peerCount === 0 ? "" : "s"} · {quizzes.size}{" "}
+          {quizzes.size === 1 ? "quiz" : "quizzes"} · {over ? "done" : phase.phase}
         </p>
       </header>
       <input
@@ -190,7 +196,30 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
         </div>
       )}
 
-      {phase.phase === "hosting" && currentQuiz && (
+      {over && (
+        <div className="quiz-over">
+          <Leaderboard items={items} highlightId={room.peerId} title="final scores" />
+          <h2 className="mesh-leaderboard-title">the answers</h2>
+          <ul className="quiz-recap">
+            {order.map((id) => {
+              const quiz = quizzes.get(id);
+              return (
+                quiz && (
+                  <li key={id}>
+                    {quiz.q} <strong>{quiz.options[quiz.answerIdx]}</strong>
+                  </li>
+                )
+              );
+            })}
+          </ul>
+          <button type="button" className="quiz-submit" onClick={playAgain}>
+            play again
+          </button>
+          <p className="quiz-sub">Everybody writes a new question, and the scores start at zero.</p>
+        </div>
+      )}
+
+      {phase.phase === "hosting" && !over && currentQuiz && (
         <div className="quiz-stage">
           <p className="quiz-host">
             hosting: <span className="quiz-host-name">{hostName}</span>
@@ -217,8 +246,8 @@ function Body({ room, config }: { room: YRoom; config: MeshConfig }) {
             })}
           </div>
           <div className="quiz-bar" aria-hidden="true">
-            <div className="quiz-bar-fill" style={{ opacity: 0.3 + slot.progress * 0.7 }}>
-              {Math.ceil(deadline.remainingMs / 1000)}s
+            <div className="quiz-bar-fill" style={{ backgroundSize: `${roundLeft * 100}% 100%` }}>
+              {Math.ceil((roundLeft * SLOT_MS) / 1000)}s
             </div>
           </div>
           <p className="quiz-answer-count">
